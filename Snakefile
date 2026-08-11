@@ -598,8 +598,11 @@ rule consensus:
         consensus_bed = "data/counts/{mark}_consensus.bed"
     params:
         blacklist_flag = "-b" if os.path.isfile(blacklist_file) else "",
-        bam_dir = "data/downsample" if use_spikein() else "data/markd",
-        bam_suffix = ".ds.bam" if use_spikein() else ".sorted.markd.bam"
+        # must track get_analysis_bam(): only downsample MODE reads data/downsample.
+        # Using use_spikein() here pointed multicov at a directory scale mode never
+        # creates, so the glob matched nothing and the counts table came out empty.
+        bam_dir = "data/downsample" if use_downsampling() else "data/markd",
+        bam_suffix = ".ds.bam" if use_downsampling() else ".sorted.markd.bam"
     conda:
         "envs/bedtools.yml"
     singularity:

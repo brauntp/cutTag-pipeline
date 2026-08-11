@@ -41,8 +41,12 @@ def main():
 
     # Diffbind counts reads from the BAMs the rest of the analysis uses, so in
     # spike-in mode bamReads must point at the downsampled BAMs.
-    use_spikein = bool(config.get("SPIKEIN", {}).get("USE_SPIKEIN", False))
-    if use_spikein:
+    # Only METHOD: downsample writes data/downsample; scale mode keeps full-depth
+    # BAMs, so bamReads must point at data/markd there.
+    spikein_cfg = config.get("SPIKEIN", {}) or {}
+    use_spikein = bool(spikein_cfg.get("USE_SPIKEIN", False))
+    method = str(spikein_cfg.get("METHOD", "scale")).strip().lower()
+    if use_spikein and method == "downsample":
         bam_path = lambda s: "data/downsample/" + s + ".ds.bam"
     else:
         bam_path = lambda s: "data/markd/" + s + ".sorted.markd.bam"
