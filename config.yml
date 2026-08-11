@@ -46,7 +46,7 @@ SPIKEIN:
 
   # path to a bowtie2 index for the spike-in genome (Drosophila for the
   # Active Motif kit). Required only when USE_SPIKEIN is True.
-  SPIKEIN_GENOME: /home/groups/MaxsonLab/indices/dm6/bowtie2/dm6
+  SPIKEIN_GENOME: /home/groups/MaxsonLab/indices/drosophila/bowtie2/dm6
 
   # minimum MAPQ for a spike-in alignment to count as "uniquely aligning"
   SPIKEIN_MAPQ: 30
