@@ -94,10 +94,28 @@ diffbind_main <- function(){
 	message(date())
 	message("Creating DBA object and counting reads in regions...")
 	dba_obj <- dba(sampleSheet = metadata_df_subset)
+
+	# Cap Diffbind's worker pool to the SLURM allocation. dba.count() parallelizes
+	# across samples with mclapply, and DiffBind sizes the pool from the NODE's core
+	# count (parallel::detectCores()), not from cpus-per-task. Each worker holds a
+	# full-depth BAM, so on a 4-cpu / 40G allocation it spawned ~20 readers over 22
+	# libraries and was OOM-killed at 54.4 GB. This matters much more in
+	# METHOD: scale, where the BAMs are full depth rather than downsampled.
+	slurm_cpus <- suppressWarnings(as.integer(Sys.getenv("SLURM_CPUS_PER_TASK", "")))
+	if (is.na(slurm_cpus) || slurm_cpus < 1) {
+		slurm_cpus <- 1
+	}
+	dba_obj$config$cores <- slurm_cpus
+	dba_obj$config$RunParallel <- slurm_cpus > 1
+	options(mc.cores = slurm_cpus)
+	message("Diffbind cores capped to ", slurm_cpus,
+	        " (SLURM_CPUS_PER_TASK); each worker holds one BAM.")
+
 	# count reads in regions
 	dba_obj <- dba.count(
 		dba_obj, 
 		peaks = consensus_peaks_granges,
+		bParallel = slurm_cpus > 1,
 		summits = FALSE)
 
 	# normalize
@@ -194,7 +212,7 @@ diffbind_main <- function(){
 	message("Running differential analysis...")
 	dba_obj <- dba.analyze(
 		dba_obj, 
-		bParallel = TRUE,
+		bParallel = slurm_cpus > 1,
 		bBlacklist = FALSE,
 		bGreylist = FALSE
 	)
