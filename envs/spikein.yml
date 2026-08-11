@@ -1,9 +1,0 @@
-name: cutTag-spikein
-channels:
-  - bioconda
-  - conda-forge
-  - defaults
-dependencies:
-  - python=3.9
-  - pandas=1.4.4
-  - samtools=1.16.1

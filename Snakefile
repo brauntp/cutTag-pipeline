@@ -308,9 +308,11 @@ if use_spikein():
             count_column = spikein_setting("COUNT_COLUMN", "spikein_fragments_unique"),
             min_fragments = spikein_setting("MIN_SPIKEIN_FRAGMENTS", 1000)
         conda:
-            "envs/spikein.yml"
+            "envs/align.yml"
         singularity:
-            os.path.join(config["SINGULARITY_IMAGE_FOLDER"], "spikein.sif")
+            # src/spikein_norm_factors.py is standard-library-only, so it runs in the
+            # same image as the samtools rules rather than needing one of its own.
+            os.path.join(config["SINGULARITY_IMAGE_FOLDER"], "align.sif")
         log:
             "data/logs/spikein_norm_factors.log"
         shell:
