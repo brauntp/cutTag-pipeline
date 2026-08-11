@@ -647,8 +647,13 @@ rule frip_plot:
         ])
         fig.update_layout(barmode='stack', 
             title='Fraction of Reads in Peaks by Sample', 
-            xaxis_tickfont_size=14, yaxis=dict(title='Fraction of reads in peaks', 
-            titlefont_size=16, tickfont_size=14), xaxis=dict(title='Samples'))
+            xaxis_tickfont_size=14,
+            # plotly >= 5.0 removed the `titlefont` alias; the nested
+            # title=dict(font=...) form works on both 4.x and 6.x
+            yaxis=dict(title=dict(text='Fraction of reads in peaks',
+                                  font=dict(size=16)),
+                       tickfont=dict(size=14)),
+            xaxis=dict(title=dict(text='Samples')))
         fig.write_html(str(output))
 
 rule diffbind:
