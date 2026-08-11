@@ -18,7 +18,7 @@ properties:
     bamReads:
         type: string
         description: path to sorted, duplicate-marked BAM file corresponding to each sample
-        pattern: "data\/markd\/(.+).sorted.markd.bam"
+        pattern: "data\/(markd\/(.+).sorted.markd.bam|downsample\/(.+).ds.bam)"
     Peaks:
         type: string
         description: path to BED file containing consensus peaks for histone mark/protein corresponding to each sample

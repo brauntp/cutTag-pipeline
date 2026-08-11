@@ -21,15 +21,22 @@ fi
 
 # set default variable values
 USE_BLACKLIST_BED=false
+BAM_DIR="data/markd"
+BAM_SUFFIX=".sorted.markd.bam"
 
 # read in command line args
-while getopts "m:n:o:b" op
+# -d and -e select which BAM set to count over; they default to the
+# duplicate-marked BAMs and are pointed at data/downsample/*.ds.bam when
+# spike-in normalization is enabled.
+while getopts "m:n:o:d:e:b" op
 do
 	case "$op" in
 		b)  USE_BLACKLIST_BED=true;;
 		m)  MARK="$OPTARG";;
 		n)  N_INTERSECTS="$OPTARG";;
 		o)  OUTFILE="$OPTARG";;
+		d)  BAM_DIR="$OPTARG";;
+		e)  BAM_SUFFIX="$OPTARG";;
 		\?) exit 1;;
 	esac
 done
@@ -79,10 +86,12 @@ cat $all_temp_files | sort -k1,1 -k2,2n | bedtools merge > data/counts/${MARK}_c
 rm $all_temp_files
 
 # count the number of reads per union peak
-bedtools multicov -bams data/markd/*${MARK}.sorted.markd.bam -bed data/counts/${MARK}_consensus.bed -D > ${OUTFILE}_tmp
+echo -e "Counting reads from: ${BAM_DIR}/*${MARK}${BAM_SUFFIX}\n"
+
+bedtools multicov -bams ${BAM_DIR}/*${MARK}${BAM_SUFFIX} -bed data/counts/${MARK}_consensus.bed -D > ${OUTFILE}_tmp
 
 # label the counts table
-ls data/markd/*${MARK}.sorted.markd.bam  | sed 's!.*/!!' | cut -d. -f1 | xargs |  tr ' ' '\t' | awk '{print "chrom\tstart\tend\t" $0}' | cat - ${OUTFILE}_tmp > ${OUTFILE}
+ls ${BAM_DIR}/*${MARK}${BAM_SUFFIX}  | sed 's!.*/!!' | cut -d. -f1 | xargs |  tr ' ' '\t' | awk '{print "chrom\tstart\tend\t" $0}' | cat - ${OUTFILE}_tmp > ${OUTFILE}
 
 # remove tmp 
 rm ${OUTFILE}_tmp

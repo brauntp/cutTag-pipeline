@@ -24,6 +24,14 @@ stopifnot(is.numeric(numclusters))
 input = snakemake@input[["counts"]]
 meta = snakemake@input[["meta"]]
 genes = snakemake@input[["genes"]]
+
+# Spike-in mode: when a size factor table is supplied, the counts came from
+# BAMs already downsampled to equal spike-in-normalized depth. Letting DESeq2
+# estimate its own size factors would rescale the libraries a second time and
+# discard exactly the global differences the spike-in was added to measure, so
+# the factors are fixed instead.
+size_factor_file = snakemake@input[["size_factors"]]
+use_spikein = !is.null(size_factor_file) && length(size_factor_file) > 0
 pcaPlot = snakemake@output[["pcaPlot"]]
 pcaPlotVsd = snakemake@output[["pcaPlotVsd"]]
 normCount = snakemake@output[["normCounts"]]
@@ -70,6 +78,29 @@ print(head(counts))
 print(head(meta))
 # make deseqdataset
 ddsMat <- DESeqDataSetFromMatrix(countData = counts, colData = meta, design = ~condition)
+
+if (use_spikein) {
+    message("spike-in mode: fixing DESeq2 size factors instead of estimating them")
+    size_factors_df <- read.delim(size_factor_file, header = TRUE, stringsAsFactors = FALSE)
+
+    stopifnot(all(c("sample", "sizeFactor") %in% colnames(size_factors_df)))
+
+    missing_samples <- setdiff(colnames(ddsMat), size_factors_df$sample)
+    if (length(missing_samples) > 0) {
+        stop("No spike-in size factor for sample(s): ", paste(missing_samples, collapse = ", "))
+    }
+
+    size_factors <- setNames(size_factors_df$sizeFactor, size_factors_df$sample)[colnames(ddsMat)]
+
+    if (any(!is.finite(size_factors)) || any(size_factors <= 0)) {
+        stop("Spike-in size factors must all be finite and greater than zero.")
+    }
+
+    sizeFactors(ddsMat) <- size_factors
+    print(sizeFactors(ddsMat))
+}
+
+# DESeq() skips estimateSizeFactors when size factors are already set
 dds <- DESeq(ddsMat)
 
 # write normalized counts tables

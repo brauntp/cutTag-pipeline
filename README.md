@@ -123,6 +123,8 @@ For this example there was only one IgG per condition, so the sample name corres
 
    - Optionally, specify the path to a tab-delimited file of blacklisted genomic regions to filter out. If blacklist removal is not desired, then set this to an empty string with quotations ("").
 
+   - Optionally, enable spike-in normalization under the `SPIKEIN` block. See the [Spike-in normalization](#spike-in-normalization) section below. If you are not using a spike-in, leave `USE_SPIKEIN` set to `False` and the pipeline behaves exactly as before.
+
 2. The pipeline detects samples in the subdirectory data/raw with the following assumptions:
 
    - Paired end reads
@@ -338,6 +340,82 @@ For users running the Singularity/Apptainer version of the pipeline in batch mod
 sbatch run_pipeline_singularity.sh
 ```
 
+# Spike-in normalization
+
+The pipeline can normalize samples using the Active Motif CUT&Tag-IT Spike-In (Drosophila nuclei plus a spike-in antibody, Catalog No. 53160 companion reagent). This is off by default; set `SPIKEIN: USE_SPIKEIN: True` in `config.yml` to enable it.
+
+## When to use it
+
+Standard CPM/library-size normalization assumes that total signal is comparable across samples. That assumption fails whenever a treatment changes the global abundance of the mark — a global loss of H3K27me3, for example, looks like a redistribution rather than a loss once every track has been rescaled to the same total. A spike-in gives an external reference so global changes remain measurable.
+
+Using it requires the wet-lab side to have been done: the spike-in nuclei must have been combined with the experimental cells, and 1 µL of CUT&Tag-IT Spike-In Antibody must have been added alongside the test antibody during the primary antibody incubation. Follow Active Motif's guidelines for nuclei and antibody quantities for your target. Enabling this option on libraries prepared without the spike-in reagents produces meaningless factors.
+
+## What the pipeline does
+
+Reads are mapped twice — once to the test genome (`GENOME`) and once to the spike-in genome (`SPIKEIN_GENOME`) — using identical bowtie2 settings. Uniquely aligning spike-in tags are counted per sample, the sample with the fewest tags is identified, and each sample's normalization factor is computed as
+
+```
+normalization_factor = (lowest spike-in tag count) / (this sample's spike-in tag count)
+```
+
+so the sample with the lowest count has a factor of 1 and every other sample has a factor below 1. Each library is then downsampled by its factor, and peak calling, bigwigs, FRiP, fingerprints, consensus counts, DESeq2 and Diffbind all run on the downsampled BAMs.
+
+A "tag" is counted once per fragment (read pair), not once per read.
+
+Three details go beyond the bare protocol text, each controlled by a config setting:
+
+- **Uniqueness** is enforced with a MAPQ threshold (`SPIKEIN_MAPQ`, default 30), which drops multi-mapping spike-in alignments.
+- **Cross-mapping** is handled by `EXCLUDE_CROSSMAPPED` (default `True`): fragments that align to both the spike-in and the test genome come from regions conserved between the two species, and counting them would make the spike-in total scale partly with test-genome depth — exactly the confounder the spike-in is meant to remove.
+- **Grouping** is controlled by `GROUP_BY` (default `mark`). Spike-in tag yield depends on the amount and avidity of the primary antibody, so counts are only comparable within one antibody target. Taking one experiment-wide minimum would let a low-yield IgG or a weak antibody set the downsampling floor for every other mark. Set `GROUP_BY: "none"` for the literal, experiment-wide reading of the Active Motif instructions.
+
+## Effect on downstream normalization
+
+Downsampling only means something if nothing downstream re-normalizes it away. In spike-in mode the pipeline therefore changes three defaults:
+
+- **bigwigs** are generated with `--normalizeUsing None` instead of `CPM`. Applying CPM to already-downsampled BAMs would rescale every track back to equal total signal and discard the global differences the spike-in measures. Because bin values are then raw fragment counts, set y-axis limits manually when comparing tracks in IGV.
+- **DESeq2** size factors are fixed at 1 rather than estimated. The counts entering DESeq2 come from libraries already equalized by downsampling, so letting DESeq2 estimate its own size factors would normalize the data a second time.
+- **Diffbind** is given unit normalization factors instead of `DBA_NORM_LIB`/`DBA_LIBSIZE_FULL`, for the same reason. The script reads the applied factors back and fails loudly if they are not all 1, rather than silently proceeding with library-size normalization.
+
+## Configuration
+
+```yaml
+SPIKEIN:
+  USE_SPIKEIN: True
+  SPIKEIN_GENOME: /path/to/bowtie2/dm6      # index prefix, not a FASTA
+  SPIKEIN_MAPQ: 30
+  EXCLUDE_CROSSMAPPED: True
+  GROUP_BY: mark                            # or "none"
+  COUNT_COLUMN: spikein_fragments_unique
+  MIN_SPIKEIN_FRAGMENTS: 1000
+  SEED: 42
+```
+
+`SPIKEIN_GENOME` is a bowtie2 index prefix (the pipeline checks for `<prefix>.1.bt2` at startup and fails immediately if the index is missing). For the Active Motif kit this is a Drosophila genome such as dm6.
+
+After changing `USE_SPIKEIN`, re-run `python src/make_sample_sheet.py data/raw` so that the `bamReads` paths in `src/diffbind_config.csv` point at the correct BAM set.
+
+## Output
+
+```
+data/spikein_aligned      - spike-in genome alignments (temporary)
+data/spikein              - per-sample tag counts, normalization factors, QC summary
+data/downsample           - spike-in-normalized (downsampled) BAMs and their indices
+```
+
+Key files:
+
+- `data/spikein/{sample}.spikein_counts.tsv` — per-sample counts: total spike-in fragments passing MAPQ, how many were cross-mapped and removed, the retained count, a coordinate-collapsed count, and the test-genome fragment count.
+- `data/spikein/norm_factors.tsv` — the normalization factor table, including each group's reference sample, the spike-in percentage per sample, and the target fragment count after downsampling.
+- `data/spikein/spikein_summary.html` — spike-in tag counts and normalization factors per sample.
+- `data/spikein/deseq2_size_factors.tsv` — the unit size factors handed to DESeq2 and Diffbind.
+
+## Interpreting the results
+
+Check `norm_factors.tsv` before trusting downstream output. Spike-in percentages should be broadly similar across samples of the same mark; the pipeline warns when a group spans more than a 10-fold range, because the lowest sample then forces the discard of most reads from every other sample in that group. Very low spike-in counts make the factor unstable, which is what `MIN_SPIKEIN_FRAGMENTS` guards against — a sample below the threshold fails the run rather than silently setting the floor for its group.
+
+Downsampling discards reads, so it costs peak-calling sensitivity in the samples with the largest factors. If one sample is forcing severe downsampling of the rest, consider whether it should be resequenced or excluded rather than accepting the loss across the group.
+
+
 # Method
 
 With adapter trimming enabled and blacklist removal disabled (default):
@@ -364,6 +442,7 @@ deseq2 - the results of DESeq2 for each counts table (by mark). Note that becaus
 
 diffbind - the results of Diffbind for each mark. Note that here, counts are normalized by entire library size rather than just counts in peaks.
 
+downsample - spike-in-normalized (downsampled) BAM files, if spike-in normalization is enabled
 dtools - fingerprint plot data for multiqc to use
 fastp - adapter-trimmed FASTQ files (if adapter-trimming option is enabled in `config.yml`)
 fastqc - fastqc results
@@ -373,6 +452,8 @@ markd - duplicate marked bam files
 multiqc - contains the file multiqc_report.html with a lot of QC info about the experiment.
 plotEnrichment - FRIP statistics for each mark
 preseq - library complexity data for multiqc report
+spikein - spike-in tag counts, normalization factors, and QC summary, if spike-in normalization is enabled
+spikein_aligned - alignments to the spike-in genome (temporary), if spike-in normalization is enabled
 ```
 
 ## Deseq2 outputs

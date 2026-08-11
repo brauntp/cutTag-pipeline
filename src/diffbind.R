@@ -19,7 +19,8 @@ get_args <- function(){
 		make_option(c("-c", "--consensus_peak_file"), action = "store", default = NA, type = "character", help = "Character string specifying path to a tab-delimited BED file containing consensus peaks to be used by Diffbind."),
 		make_option(c("-g", "--refseq_file"), action = "store", default = NA, type = "character", help = "Character string specifying path to a BED file containing RefSeq gene coordinates. Used for annotating differential peaks."),
 		make_option(c("-p", "--pval_cutoff"), action = "store", default = 0.05, type = "numeric", help = "Number specifying adjusted p-value threshold to be used by Diffbind [default %default]."),
-		make_option(c("-o", "--outdir"), action = "store", default = NA, type = "character", help = "Character string specifying path to folder in which to store Diffbind output.")
+		make_option(c("-o", "--outdir"), action = "store", default = NA, type = "character", help = "Character string specifying path to folder in which to store Diffbind output."),
+		make_option(c("-s", "--size_factor_file"), action = "store", default = NA, type = "character", help = "Optional path to a spike-in size factor table. When supplied, Diffbind's own library-size normalization is disabled because the input BAMs have already been downsampled to spike-in-normalized depth.")
 	)
 	opt <- parse_args(OptionParser(option_list = option_list))
 	return(opt)
@@ -39,6 +40,16 @@ diffbind_main <- function(){
 	refseq_file <- args$refseq_file
 	pval_cutoff <- args$pval_cutoff
 	diffbind_outdir <- args$outdir
+
+	# spike-in mode is on when a size factor table was passed
+	size_factor_file <- args$size_factor_file
+	use_spikein <- !is.na(size_factor_file) && nzchar(size_factor_file)
+	if (use_spikein) {
+		if (!file.exists(size_factor_file)) {
+			stop("Spike-in size factor file not found: ", size_factor_file)
+		}
+		message("Spike-in normalization enabled; Diffbind library-size normalization will be disabled.")
+	}
 	
 	# if output directory doesn't exist, create it
 	if (!dir.exists(diffbind_outdir)) {
@@ -89,14 +100,58 @@ diffbind_main <- function(){
 		peaks = consensus_peaks_granges,
 		summits = FALSE)
 
-	# normalize by full library size
+	# normalize
 	message(date())
 	message("Normalizing...")
-	dba_obj <- dba.normalize(
-		dba_obj, 
-		normalize = DBA_NORM_LIB, 
-		library = DBA_LIBSIZE_FULL
-	)
+
+	if (use_spikein) {
+		# Spike-in mode: the BAMs Diffbind just counted were already downsampled
+		# so that equal read counts mean equal amounts of target chromatin.
+		# Normalizing by library size here would rescale every sample back to a
+		# common depth and erase the global differences the spike-in measures,
+		# so unit normalization factors are supplied instead.
+		message("Spike-in mode: applying unit normalization factors (no library-size normalization).")
+
+		# One factor is required per sample in the COUNTED object. dba_obj$samples
+		# can carry more rows than the counted object has samples, so the count is
+		# taken from dba.show() instead.
+		num_samples <- nrow(dba.show(dba_obj))
+		if (is.null(num_samples) || num_samples < 1) {
+			stop("Could not determine the number of samples in the Diffbind object.")
+		}
+		message("Applying unit normalization factors to ", num_samples, " samples.")
+		dba_obj <- dba.normalize(
+			dba_obj,
+			normalize = rep(1, num_samples)
+		)
+
+		# Confirm the factors actually took effect. DiffBind's normalization
+		# interface has changed across major versions, so rather than assume the
+		# call did what we intended, read the applied factors back and fail if
+		# they are not all 1. A factor of 1 is the identity regardless of
+		# whether DiffBind multiplies or divides by it.
+		applied <- dba.normalize(dba_obj, bRetrieve = TRUE)
+		applied_factors <- applied$norm.factors
+
+		if (is.null(applied_factors)) {
+			stop("Could not retrieve normalization factors from Diffbind to confirm that ",
+				 "spike-in mode disabled library-size normalization. Check the installed ",
+				 "DiffBind version (this pipeline expects DiffBind >= 3.0).")
+		}
+		if (!isTRUE(all.equal(as.numeric(applied_factors), rep(1, num_samples)))) {
+			stop("Expected all Diffbind normalization factors to equal 1 in spike-in mode, but got: ",
+				 paste(round(as.numeric(applied_factors), 6), collapse = ", "),
+				 ". Diffbind would re-normalize the already-downsampled libraries.")
+		}
+		message("Confirmed: all ", num_samples, " Diffbind normalization factors equal 1.")
+	} else {
+		# normalize by full library size
+		dba_obj <- dba.normalize(
+			dba_obj, 
+			normalize = DBA_NORM_LIB, 
+			library = DBA_LIBSIZE_FULL
+		)
+	}
 	# set up contrasts based on conditions for differential analysis
 	message(date())
 	message("Setting up contrasts...")

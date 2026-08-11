@@ -39,6 +39,14 @@ def main():
 
     igg = config["IGG"]
 
+    # Diffbind counts reads from the BAMs the rest of the analysis uses, so in
+    # spike-in mode bamReads must point at the downsampled BAMs.
+    use_spikein = bool(config.get("SPIKEIN", {}).get("USE_SPIKEIN", False))
+    if use_spikein:
+        bam_path = lambda s: "data/downsample/" + s + ".ds.bam"
+    else:
+        bam_path = lambda s: "data/markd/" + s + ".sorted.markd.bam"
+
     # write deseq2 metadata to file
     dmet=df.copy()
     dmet=dmet[['sample','condition']]
@@ -53,7 +61,7 @@ def main():
     diffbind=diffbind[- diffbind['sample'].str.contains(igg)]
     
     diffbind["replicate"] = diffbind["sample"].apply(lambda x: x.split("_")[1])
-    diffbind["bam"] = diffbind["sample"].apply(lambda x: "data/markd/" + x + ".sorted.markd.bam")
+    diffbind["bam"] = diffbind["sample"].apply(bam_path)
     diffbind["peaks"] = diffbind["mark"].apply(lambda x: "data/counts/" + x + "_consensus.bed")
 
     diffbind["peakcaller"] = ["raw"] * diffbind.shape[0]

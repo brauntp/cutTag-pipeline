@@ -38,6 +38,39 @@ properties:
   BLACKLIST:
     type: string
     description: optional path to tab-delimited file of blacklisted genomic regions to filter out
+  SPIKEIN:
+    type: object
+    description: settings for Active Motif CUT&Tag-IT spike-in normalization
+    properties:
+      USE_SPIKEIN:
+        type: boolean
+        description: whether to compute spike-in normalization factors and run downstream steps on downsampled BAMs
+      SPIKEIN_GENOME:
+        type: string
+        description: path to a bowtie2 index for the spike-in (Drosophila) genome
+      SPIKEIN_MAPQ:
+        type: integer
+        minimum: 0
+        description: minimum MAPQ for a spike-in alignment to count as uniquely aligning
+      EXCLUDE_CROSSMAPPED:
+        type: boolean
+        description: whether to discard spike-in fragments that also align to the primary genome
+      GROUP_BY:
+        type: string
+        description: samplesheet column within which to take the lowest spike-in count, or "none" for one experiment-wide minimum
+      COUNT_COLUMN:
+        type: string
+        enum: ["spikein_fragments_unique", "spikein_fragments_dedup", "spikein_fragments_raw"]
+        description: which spike-in count column to compute normalization factors from
+      MIN_SPIKEIN_FRAGMENTS:
+        type: integer
+        minimum: 0
+        description: fail the run if any sample has fewer spike-in fragments than this
+      SEED:
+        type: integer
+        description: random seed for samtools subsampling, for reproducible downsampling
+    required:
+      - USE_SPIKEIN
     
 
 required:

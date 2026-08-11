@@ -17,6 +17,20 @@ bowtie2:
     cpus-per-task: 8
 index: 
     cpus-per-task: 2
+bowtie2_spikein:
+    cpus-per-task: 8
+spikein_count:
+    cpus-per-task: 4
+    mem: 8G
+spikein_norm_factors:
+    cpus-per-task: 1
+    mem: 4G
+spikein_downsample:
+    cpus-per-task: 4
+    mem: 8G
+spikein_deseq2_size_factors:
+    cpus-per-task: 1
+    mem: 2G
 callpeaks:
     cpus-per-task: 1
     mem: 55G

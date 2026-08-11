@@ -43,7 +43,25 @@ marks_noigg = [m for m in marks if config["IGG"] not in m]
 
 blacklist_file = config["BLACKLIST"].strip()
 
-localrules: frip_plot, fraglength_plot
+# spike-in normalization: fail early and loudly on an incomplete config rather
+# than partway through alignment
+if use_spikein():
+    spikein_genome = str(spikein_setting("SPIKEIN_GENOME", "")).strip()
+    if not spikein_genome:
+        raise WorkflowError(
+            "SPIKEIN.USE_SPIKEIN is True but SPIKEIN.SPIKEIN_GENOME is empty. "
+            "Set it to a bowtie2 index for the spike-in (Drosophila) genome.")
+    if not glob.glob(spikein_genome + "*.bt2") and not glob.glob(spikein_genome + "*.bt2l"):
+        raise WorkflowError(
+            f"No bowtie2 index files found for SPIKEIN.SPIKEIN_GENOME prefix '{spikein_genome}'. "
+            "Expected files like <prefix>.1.bt2. Note this is an index prefix, not a FASTA file.")
+    spikein_group_by = str(spikein_setting("GROUP_BY", "mark")).strip()
+    if spikein_group_by.lower() != "none" and spikein_group_by not in st.columns:
+        raise WorkflowError(
+            f"SPIKEIN.GROUP_BY is '{spikein_group_by}', which is not a column in samplesheet.tsv "
+            f"(columns: {list(st.columns)}). Use a samplesheet column name or 'none'.")
+
+localrules: frip_plot, fraglength_plot, spikein_plot
 
 #singularity: "library://gartician/miniconda-mamba/4.12.0:sha256.7302640e37d37af02dd48c812ddf9c540a7dfdbfc6420468923943651f795591"
 # singularity: "/home/groups/MaxsonLab/software/singularity-containers/4.12.0_sha256.7302640e37d37af02dd48c812ddf9c540a7dfdbfc6420468923943651f795591.sif"
@@ -65,6 +83,13 @@ rule all:
         ], sample=sample_noigg),
 
         expand("data/callpeaks/{sample}_peaks_noBlacklist.bed", sample=samps) if os.path.isfile(blacklist_file) else [],
+
+        # spike-in normalization outputs (empty unless SPIKEIN.USE_SPIKEIN is True)
+        expand("data/spikein/{sample}.spikein_counts.tsv", sample=samps) if use_spikein() else [],
+        expand("data/downsample/{sample}.ds.bam", sample=samps) if use_spikein() else [],
+        ["data/spikein/norm_factors.tsv",
+         "data/spikein/deseq2_size_factors.tsv",
+         "data/spikein/spikein_summary.html"] if use_spikein() else [],
 
         "data/multiqc/multiqc_report.html",
         "data/multiqc/multiqc_data/multiqc_data.json",
@@ -212,19 +237,168 @@ rule index:
     shell:
         "sambamba index -t {threads} {input} > {log} 2>&1"
 
+### spike-in normalization ####################################################
+# Steps 4-8 of the Active Motif CUT&Tag-IT Spike-In protocol: align to the
+# spike-in genome, count uniquely aligning spike-in tags, derive a per-sample
+# normalization factor from the sample with the fewest tags, and downsample
+# each library by that factor. Downstream rules then read the downsampled BAMs.
+
+if use_spikein():
+
+    # step 4: map the same reads to the spike-in (Drosophila) genome.
+    # Alignment settings match rule bowtie2 so that the two mapping rates are
+    # comparable; only the index differs.
+    rule bowtie2_spikein:
+        input:
+            r1 = "data/fastp/{sample}_R1.fastq.gz" if config["TRIM_ADAPTERS"] else "data/raw/{sample}_R1.fastq.gz",
+            r2 = "data/fastp/{sample}_R2.fastq.gz" if config["TRIM_ADAPTERS"] else "data/raw/{sample}_R2.fastq.gz"
+        output:
+            temp("data/spikein_aligned/{sample}.bam")
+        log:
+            err = "data/logs/bowtie2_spikein_{sample}.err"
+        params:
+            index = spikein_setting("SPIKEIN_GENOME")
+        conda:
+            "envs/align.yml"
+        singularity:
+            os.path.join(config["SINGULARITY_IMAGE_FOLDER"], "align.sif")
+        threads: 8
+        shell:
+            "bowtie2 --local --very-sensitive-local "
+            "--no-unal --no-mixed --threads {threads} "
+            "--no-discordant --phred33 "
+            "-I 10 -X 700 -x {params.index} "
+            "-1 {input.r1} -2 {input.r2} 2>{log.err} | samtools view -@ {threads} -Sbh - > {output}"
+
+    # step 5: count uniquely aligning spike-in tags. Counts are taken before
+    # duplicate marking on the primary genome so that the spike-in measurement
+    # is independent of the primary library's duplication rate; the script
+    # reports a coordinate-collapsed count as well.
+    rule spikein_count:
+        input:
+            spikein_bam = "data/spikein_aligned/{sample}.bam",
+            primary_bam = "data/aligned/{sample}.bam"
+        output:
+            "data/spikein/{sample}.spikein_counts.tsv"
+        params:
+            mapq = spikein_setting("SPIKEIN_MAPQ", 30),
+            exclude = "-x" if spikein_setting("EXCLUDE_CROSSMAPPED", True) else ""
+        conda:
+            "envs/align.yml"
+        singularity:
+            os.path.join(config["SINGULARITY_IMAGE_FOLDER"], "align.sif")
+        log:
+            "data/logs/spikein_count_{sample}.log"
+        threads: 4
+        shell:
+            "bash src/spikein_count.sh -s {wildcards.sample} -i {input.spikein_bam} "
+            "-p {input.primary_bam} -o {output} -q {params.mapq} -t {threads} {params.exclude} "
+            "> {log} 2>&1"
+
+    # steps 6-7: normalization factor = (lowest spike-in count in the group) /
+    # (this sample's spike-in count). The lowest sample gets a factor of 1.
+    rule spikein_norm_factors:
+        input:
+            counts = get_spikein_counts,
+            samplesheet = "samplesheet.tsv"
+        output:
+            "data/spikein/norm_factors.tsv"
+        params:
+            group_by = spikein_setting("GROUP_BY", "mark"),
+            count_column = spikein_setting("COUNT_COLUMN", "spikein_fragments_unique"),
+            min_fragments = spikein_setting("MIN_SPIKEIN_FRAGMENTS", 1000)
+        conda:
+            "envs/spikein.yml"
+        singularity:
+            os.path.join(config["SINGULARITY_IMAGE_FOLDER"], "spikein.sif")
+        log:
+            "data/logs/spikein_norm_factors.log"
+        shell:
+            "python src/spikein_norm_factors.py --counts {input.counts} "
+            "--samplesheet {input.samplesheet} --output {output} "
+            "--group-by {params.group_by} --count-column {params.count_column} "
+            "--min-spikein-fragments {params.min_fragments} > {log} 2>&1"
+
+    # step 8: downsample each primary-genome library by its factor. Read pairs
+    # are kept or dropped together, so the output stays properly paired.
+    rule spikein_downsample:
+        input:
+            bam = rules.markdup.output,
+            bai = rules.index.output,
+            factors = "data/spikein/norm_factors.tsv"
+        output:
+            bam = "data/downsample/{sample}.ds.bam",
+            bai = "data/downsample/{sample}.ds.bam.bai"
+        params:
+            seed = spikein_setting("SEED", 42)
+        conda:
+            "envs/align.yml"
+        singularity:
+            os.path.join(config["SINGULARITY_IMAGE_FOLDER"], "align.sif")
+        log:
+            "data/logs/spikein_downsample_{sample}.log"
+        threads: 4
+        shell:
+            "bash src/spikein_downsample.sh -s {wildcards.sample} -i {input.bam} "
+            "-f {input.factors} -o {output.bam} -d {params.seed} -t {threads} > {log} 2>&1"
+
+    # DESeq2 size factors of 1: the counts have already been equalized by
+    # downsampling, so DESeq2 must not estimate its own.
+    rule spikein_deseq2_size_factors:
+        input:
+            "data/spikein/norm_factors.tsv"
+        output:
+            "data/spikein/deseq2_size_factors.tsv"
+        container: None
+        run:
+            factors = pd.read_table(input[0])
+            factors = factors[["sample", "norm_factor", "group"]].copy()
+            # counts entering DESeq2 come from already-downsampled BAMs
+            factors["sizeFactor"] = 1.0
+            factors.to_csv(output[0], sep="\t", index=False)
+
+    rule spikein_plot:
+        input:
+            "data/spikein/norm_factors.tsv"
+        output:
+            "data/spikein/spikein_summary.html"
+        container: None
+        run:
+            factors = pd.read_table(input[0]).sort_values(["group", "sample"])
+            fig = go.Figure()
+            fig.add_trace(go.Bar(
+                name="spike-in fragments", x=factors["sample"],
+                y=factors["spikein_count"], marker_color="rgb(0, 39, 118)",
+                yaxis="y", offsetgroup=1))
+            fig.add_trace(go.Scatter(
+                name="normalization factor", x=factors["sample"],
+                y=factors["norm_factor"], mode="markers+lines",
+                marker_color="rgb(255, 201, 57)", yaxis="y2"))
+            fig.update_layout(
+                title="Spike-in tag counts and normalization factors",
+                xaxis=dict(title="Sample"),
+                yaxis=dict(title="Uniquely aligning spike-in fragments"),
+                yaxis2=dict(title="Normalization factor", overlaying="y",
+                            side="right", range=[0, 1.05]),
+                legend=dict(orientation="h", y=1.1))
+            fig.write_html(str(output))
+
+
 rule tracks:
     input:
-        bam = rules.markdup.output,
-        bai = rules.index.output,
+        bam = get_analysis_bam_wc,
+        bai = get_analysis_bai_wc
     output:
         "data/tracks/{sample}.bw"
+    params:
+        normalization = get_tracks_normalization()
     conda:
         "envs/dtools.yml"
     singularity:
         os.path.join(config["SINGULARITY_IMAGE_FOLDER"], "dtools.sif")
     threads: 8
     shell:
-        "bamCoverage -b {input[0]} -o {output} --binSize 10 --smoothLength 50 --normalizeUsing CPM -p {threads} "
+        "bamCoverage -b {input.bam} -o {output} --binSize 10 --smoothLength 50 --normalizeUsing {params.normalization} -p {threads} "
 
 rule merge_bw:
     input:
@@ -306,7 +480,7 @@ rule preseq_lcextrap:
 
 rule plotFinger:
     input:
-        "data/markd/{sample}.sorted.markd.bam", "data/markd/{sample}.sorted.markd.bam.bai"
+        get_analysis_bam_bai_wc
     output:
         "data/dtools/fingerprint_{sample}.tsv"
     conda:
@@ -320,7 +494,7 @@ rule plotFinger:
 
 rule callpeaks:
     input:
-        get_callpeaks
+        get_callpeaks_spikein
     output:
         "data/callpeaks/{sample}_peaks.bed"
     conda: 
@@ -330,7 +504,7 @@ rule callpeaks:
     log:
         "data/callpeaks/{sample}_gopeaks.json"
     params:
-        igg = get_igg,
+        igg = get_spikein_igg,
         params = callpeaks_params
     shell:
         "gopeaks -b {input[0]} {params.igg} -o data/callpeaks/{wildcards.sample} {params.params} > {log} 2>&1"
@@ -390,22 +564,28 @@ else:
 # get consensus
 rule consensus:
     input:
-        expand("data/callpeaks/{sample}_peaks_noBlacklist.bed", sample=sample_noigg) if os.path.isfile(blacklist_file) else expand("data/callpeaks/{sample}_peaks.bed", sample=sample_noigg)
+        peaks = expand("data/callpeaks/{sample}_peaks_noBlacklist.bed", sample=sample_noigg) if os.path.isfile(blacklist_file) else expand("data/callpeaks/{sample}_peaks.bed", sample=sample_noigg),
+        # counting happens over whichever BAM set the analysis is using
+        bams = [get_analysis_bam(s) for s in samps],
+        bais = [get_analysis_bai(s) for s in samps]
     output:
         consensus_counts = "data/counts/{mark}_counts.tsv",
         consensus_bed = "data/counts/{mark}_consensus.bed"
     params:
-        blacklist_flag = "-b" if os.path.isfile(blacklist_file) else ""
+        blacklist_flag = "-b" if os.path.isfile(blacklist_file) else "",
+        bam_dir = "data/downsample" if use_spikein() else "data/markd",
+        bam_suffix = ".ds.bam" if use_spikein() else ".sorted.markd.bam"
     conda:
         "envs/bedtools.yml"
     singularity:
         "docker://staphb/bedtools:2.30.0"
     shell:
-        "bash src/consensus_peaks.sh -m {wildcards.mark} -n {config[N_INTERSECTS]} -o {output.consensus_counts} {params.blacklist_flag}"
+        "bash src/consensus_peaks.sh -m {wildcards.mark} -n {config[N_INTERSECTS]} -o {output.consensus_counts} "
+        "-d {params.bam_dir} -e {params.bam_suffix} {params.blacklist_flag}"
 
 rule frip:
     input:
-        rules.callpeaks.output, "data/markd/{sample}.sorted.markd.bam"
+        rules.callpeaks.output, get_analysis_bam_wc
     output:
         "data/plotEnrichment/frip_{sample}.png", "data/plotEnrichment/frip_{sample}.tsv"
     conda:
@@ -447,19 +627,25 @@ rule diffbind:
     input:
         consensus_peaks = "data/counts/{mark}_consensus.bed",
         metadata = "src/diffbind_config.csv",
-        genes = config["GENES"]
+        genes = config["GENES"],
+        # present only in spike-in mode
+        size_factors = get_deseq2_size_factors(),
+        bams = [get_analysis_bam(s) for s in sample_noigg],
+        bais = [get_analysis_bai(s) for s in sample_noigg]
     output:
         rds_file = "data/diffbind/{mark}/{mark}_DBAobj.rds"
     params:
         padj_cutoff = config["padj_cutoff"],
-        outdir = "data/diffbind/{mark}"
+        outdir = "data/diffbind/{mark}",
+        spikein_flag = "-s data/spikein/deseq2_size_factors.tsv" if use_spikein() else ""
     conda:
         "envs/diffbind.yml"
     singularity:
         os.path.join(config["SINGULARITY_IMAGE_FOLDER"], "diffbind.sif")
     shell:
-        "Rscript src/diffbind.R -m {input.metadata} -c {input.consensus_peaks} -g {input.genes} -p {params.padj_cutoff} -o {params.outdir}"
-# normalize by entire sequencing depth
+        "Rscript src/diffbind.R -m {input.metadata} -c {input.consensus_peaks} -g {input.genes} "
+        "-p {params.padj_cutoff} -o {params.outdir} {params.spikein_flag}"
+# normalize by entire sequencing depth, unless spike-in mode is on (then unit factors)
 
 # note: additional plots are generated by script but not specified in rule output
 rule diffbind_plots:
@@ -483,7 +669,10 @@ rule deseq2:
     input:
         counts="data/counts/{mark}_counts.tsv",
         meta="src/deseq2_metadata.csv",
-        genes=config["GENES"]
+        genes=config["GENES"],
+        # present only in spike-in mode; deseq2.R fixes size factors at 1 when
+        # supplied, so the downsampled depths are not re-normalized away
+        size_factors=get_deseq2_size_factors()
     output:
         pcaPlot="data/deseq2/{mark}/{mark}-rld-pca.pdf",
         pcaPlotVsd="data/deseq2/{mark}/{mark}-vsd-pca.pdf",

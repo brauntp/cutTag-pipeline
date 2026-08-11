@@ -34,6 +34,48 @@ GENES: genes/hg38_refseq_genes.bed
 # genes/mm10_refseq_genes.bed
 # genes/hg38_refseq_genes.bed
 
+# Spike-in normalization ------------------------------------------------------
+# Active Motif CUT&Tag-IT Spike-In (Drosophila nuclei + spike-in antibody).
+# When USE_SPIKEIN is True, reads are additionally aligned to the spike-in
+# genome, a per-sample normalization factor is computed from the uniquely
+# aligning spike-in tags, and every downstream step (peak calling, bigwigs,
+# FRiP, counts, DESeq2, Diffbind) runs on the downsampled BAMs.
+# When False, the pipeline behaves exactly as it did before.
+SPIKEIN:
+  USE_SPIKEIN: False
+
+  # path to a bowtie2 index for the spike-in genome (Drosophila for the
+  # Active Motif kit). Required only when USE_SPIKEIN is True.
+  SPIKEIN_GENOME: /home/groups/MaxsonLab/indices/dm6/bowtie2/dm6
+
+  # minimum MAPQ for a spike-in alignment to count as "uniquely aligning"
+  SPIKEIN_MAPQ: 30
+
+  # discard spike-in fragments that also align to the primary genome. These
+  # come from regions conserved between the two species and would otherwise
+  # inflate the spike-in count in proportion to primary-genome depth.
+  EXCLUDE_CROSSMAPPED: True
+
+  # samplesheet column within which to take the lowest spike-in count when
+  # computing normalization factors. Spike-in tag yield depends on the primary
+  # antibody, so counts are only comparable within one mark. Set to "none" for
+  # a single experiment-wide minimum (the literal Active Motif instruction).
+  GROUP_BY: mark
+
+  # which count from src/spikein_count.sh to normalize on:
+  #   spikein_fragments_unique - passing MAPQ, cross-mapped removed (default)
+  #   spikein_fragments_dedup  - the above, collapsed to distinct coordinates
+  #   spikein_fragments_raw    - passing MAPQ only
+  COUNT_COLUMN: spikein_fragments_unique
+
+  # fail the run if any sample has fewer spike-in fragments than this. Such a
+  # sample sets an unreliable downsampling floor for its whole group.
+  MIN_SPIKEIN_FRAGMENTS: 1000
+
+  # seed for samtools subsampling, so downsampling is reproducible
+  SEED: 42
+
+
 # Peak Calling ----------------------------------------------------------------
 
 #should we use IGG for peak calling or not? (True or False)
