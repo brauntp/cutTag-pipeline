@@ -105,31 +105,56 @@ diffbind_main <- function(){
 	message("Normalizing...")
 
 	if (use_spikein) {
-		# Spike-in mode: the BAMs Diffbind just counted were already downsampled
-		# so that equal read counts mean equal amounts of target chromatin.
-		# Normalizing by library size here would rescale every sample back to a
-		# common depth and erase the global differences the spike-in measures,
-		# so unit normalization factors are supplied instead.
-		message("Spike-in mode: applying unit normalization factors (no library-size normalization).")
+		# Spike-in mode: Diffbind must not re-normalize by library size, which
+		# would rescale every sample to a common depth and erase the global
+		# differences the spike-in measures. The factors supplied depend on how
+		# the spike-in was applied upstream:
+		#   downsample -- BAMs were already subsampled, so counts are already
+		#                 depth-equalized: supply 1 for every sample (identity).
+		#   scale      -- BAMs are full depth: supply 1/norm_factor, matching the
+		#                 DESeq2 size factors, since Diffbind (like DESeq2)
+		#                 divides counts by the factor.
+		size_factors_df <- read.delim(size_factor_file, header = TRUE, stringsAsFactors = FALSE)
+		if (!all(c("sample", "sizeFactor") %in% colnames(size_factors_df))) {
+			stop("Spike-in size factor file must have 'sample' and 'sizeFactor' columns: ",
+				 size_factor_file)
+		}
 
-		# One factor is required per sample in the COUNTED object. dba_obj$samples
-		# can carry more rows than the counted object has samples, so the count is
-		# taken from dba.show() instead.
-		num_samples <- nrow(dba.show(dba_obj))
+		# One factor is required per sample in the COUNTED object, in the object's
+		# own order. dba_obj$samples can carry more rows than the counted object
+		# has samples, so both the count and the order come from dba.show().
+		shown <- dba.show(dba_obj)
+		num_samples <- nrow(shown)
 		if (is.null(num_samples) || num_samples < 1) {
 			stop("Could not determine the number of samples in the Diffbind object.")
 		}
-		message("Applying unit normalization factors to ", num_samples, " samples.")
+		obj_samples <- as.character(shown[["ID"]])
+		if (is.null(obj_samples) || any(is.na(obj_samples))) {
+			stop("Could not read sample IDs from the Diffbind object.")
+		}
+
+		missing_samples <- setdiff(obj_samples, size_factors_df$sample)
+		if (length(missing_samples) > 0) {
+			stop("No spike-in size factor for sample(s): ",
+				 paste(missing_samples, collapse = ", "))
+		}
+
+		factors <- setNames(size_factors_df$sizeFactor, size_factors_df$sample)[obj_samples]
+		if (any(!is.finite(factors)) || any(factors <= 0)) {
+			stop("Spike-in size factors must all be finite and greater than zero.")
+		}
+
+		message("Spike-in mode: applying supplied normalization factors to ", num_samples,
+				" samples (no library-size normalization): ",
+				paste(round(as.numeric(factors), 4), collapse = ", "))
 		dba_obj <- dba.normalize(
 			dba_obj,
-			normalize = rep(1, num_samples)
+			normalize = as.numeric(factors)
 		)
 
 		# Confirm the factors actually took effect. DiffBind's normalization
 		# interface has changed across major versions, so rather than assume the
-		# call did what we intended, read the applied factors back and fail if
-		# they are not all 1. A factor of 1 is the identity regardless of
-		# whether DiffBind multiplies or divides by it.
+		# call did what we intended, read the applied factors back and compare.
 		applied <- dba.normalize(dba_obj, bRetrieve = TRUE)
 		applied_factors <- applied$norm.factors
 
@@ -138,12 +163,14 @@ diffbind_main <- function(){
 				 "spike-in mode disabled library-size normalization. Check the installed ",
 				 "DiffBind version (this pipeline expects DiffBind >= 3.0).")
 		}
-		if (!isTRUE(all.equal(as.numeric(applied_factors), rep(1, num_samples)))) {
-			stop("Expected all Diffbind normalization factors to equal 1 in spike-in mode, but got: ",
-				 paste(round(as.numeric(applied_factors), 6), collapse = ", "),
-				 ". Diffbind would re-normalize the already-downsampled libraries.")
+		if (!isTRUE(all.equal(as.numeric(applied_factors), as.numeric(factors),
+							  tolerance = 1e-6))) {
+			stop("Diffbind normalization factors did not take effect. Expected: ",
+				 paste(round(as.numeric(factors), 6), collapse = ", "),
+				 " but got: ", paste(round(as.numeric(applied_factors), 6), collapse = ", "),
+				 ". Diffbind would re-normalize the libraries and discard the spike-in scaling.")
 		}
-		message("Confirmed: all ", num_samples, " Diffbind normalization factors equal 1.")
+		message("Confirmed: Diffbind is using the supplied spike-in normalization factors.")
 	} else {
 		# normalize by full library size
 		dba_obj <- dba.normalize(

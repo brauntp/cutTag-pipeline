@@ -44,6 +44,10 @@ properties:
     properties:
       USE_SPIKEIN:
         type: boolean
+      METHOD:
+        type: string
+        enum: ["scale", "downsample"]
+        description: whether to apply spike-in factors as scale factors (full depth) or by downsampling
         description: whether to compute spike-in normalization factors and run downstream steps on downsampled BAMs
       SPIKEIN_GENOME:
         type: string

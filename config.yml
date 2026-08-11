@@ -44,6 +44,22 @@ GENES: genes/hg38_refseq_genes.bed
 SPIKEIN:
   USE_SPIKEIN: False
 
+  # How the spike-in factors are applied. Both modes leave global signal
+  # differences intact; they differ in what they do to read depth.
+  #
+  #   scale       (default) full-depth BAMs are kept. The factor is applied as
+  #               a bamCoverage --scaleFactor for tracks, and as fixed DESeq2 /
+  #               Diffbind size factors for differential analysis. Nothing is
+  #               discarded, so peak calling keeps full sensitivity.
+  #   downsample  the literal Active Motif protocol (step 8): each library is
+  #               subsampled to the factor before anything downstream runs.
+  #               Costs depth, and the sample with the fewest spike-in tags
+  #               sets the ceiling for its whole group.
+  #
+  # Prefer 'scale' unless you specifically need the protocol's literal
+  # downsampling; it is the same normalization without the data loss.
+  METHOD: scale
+
   # path to a bowtie2 index for the spike-in genome (Drosophila for the
   # Active Motif kit). Required only when USE_SPIKEIN is True.
   SPIKEIN_GENOME: /home/groups/MaxsonLab/indices/drosophila/bowtie2/dm6

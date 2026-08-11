@@ -86,7 +86,7 @@ rule all:
 
         # spike-in normalization outputs (empty unless SPIKEIN.USE_SPIKEIN is True)
         expand("data/spikein/{sample}.spikein_counts.tsv", sample=samps) if use_spikein() else [],
-        expand("data/downsample/{sample}.ds.bam", sample=samps) if use_spikein() else [],
+        expand("data/downsample/{sample}.ds.bam", sample=samps) if use_downsampling() else [],
         ["data/spikein/norm_factors.tsv",
          "data/spikein/deseq2_size_factors.tsv",
          "data/spikein/spikein_summary.html"] if use_spikein() else [],
@@ -323,29 +323,32 @@ if use_spikein():
 
     # step 8: downsample each primary-genome library by its factor. Read pairs
     # are kept or dropped together, so the output stays properly paired.
-    rule spikein_downsample:
-        input:
-            bam = rules.markdup.output,
-            bai = rules.index.output,
-            factors = "data/spikein/norm_factors.tsv"
-        output:
-            bam = "data/downsample/{sample}.ds.bam",
-            bai = "data/downsample/{sample}.ds.bam.bai"
-        params:
-            seed = spikein_setting("SEED", 42)
-        conda:
-            "envs/align.yml"
-        singularity:
-            os.path.join(config["SINGULARITY_IMAGE_FOLDER"], "align.sif")
-        log:
-            "data/logs/spikein_downsample_{sample}.log"
-        threads: 4
-        shell:
-            "bash src/spikein_downsample.sh -s {wildcards.sample} -i {input.bam} "
-            "-f {input.factors} -o {output.bam} -d {params.seed} -t {threads} > {log} 2>&1"
+    # step 8 of the protocol: only built when METHOD is 'downsample'.
+    if spikein_method() == "downsample":
+        rule spikein_downsample:
+            input:
+                bam = rules.markdup.output,
+                bai = rules.index.output,
+                factors = "data/spikein/norm_factors.tsv"
+            output:
+                bam = "data/downsample/{sample}.ds.bam",
+                bai = "data/downsample/{sample}.ds.bam.bai"
+            params:
+                seed = spikein_setting("SEED", 42)
+            conda:
+                "envs/align.yml"
+            singularity:
+                os.path.join(config["SINGULARITY_IMAGE_FOLDER"], "align.sif")
+            log:
+                "data/logs/spikein_downsample_{sample}.log"
+            threads: 4
+            shell:
+                "bash src/spikein_downsample.sh -s {wildcards.sample} -i {input.bam} "
+                "-f {input.factors} -o {output.bam} -d {params.seed} -t {threads} > {log} 2>&1"
 
-    # DESeq2 size factors of 1: the counts have already been equalized by
-    # downsampling, so DESeq2 must not estimate its own.
+        # DESeq2 size factors of 1: the counts have already been equalized by
+        # downsampling, so DESeq2 must not estimate its own.
+
     rule spikein_deseq2_size_factors:
         input:
             "data/spikein/norm_factors.tsv"
@@ -355,8 +358,19 @@ if use_spikein():
         run:
             factors = pd.read_table(input[0])
             factors = factors[["sample", "norm_factor", "group"]].copy()
-            # counts entering DESeq2 come from already-downsampled BAMs
-            factors["sizeFactor"] = 1.0
+            if spikein_method() == "downsample":
+                # counts come from already-downsampled BAMs, so they are
+                # depth-equalized: fix the factors rather than estimate them
+                factors["sizeFactor"] = 1.0
+            else:
+                # scale mode: counts are full depth. DESeq2 (and Diffbind)
+                # DIVIDE counts by the size factor, while bamCoverage
+                # MULTIPLIES coverage by --scaleFactor -- so the same
+                # normalization is sizeFactor = 1/scale_factor. Using
+                # scale_factor rather than norm_factor keeps the differential
+                # analysis on the identical anchor as the tracks (group median).
+                factors["scale_factor"] = pd.read_table(input[0])["scale_factor"]
+                factors["sizeFactor"] = 1.0 / factors["scale_factor"]
             factors.to_csv(output[0], sep="\t", index=False)
 
     rule spikein_plot:
@@ -389,18 +403,27 @@ if use_spikein():
 rule tracks:
     input:
         bam = get_analysis_bam_wc,
-        bai = get_analysis_bai_wc
+        bai = get_analysis_bai_wc,
+        # scale mode reads the factor from this table at run time
+        norm_factors = "data/spikein/norm_factors.tsv" if spikein_scale_mode() else []
     output:
         "data/tracks/{sample}.bw"
     params:
-        normalization = get_tracks_normalization()
+        normalization = get_tracks_normalization(),
+        # scale mode: resolve the factor inside the shell command, because a
+        # params function is evaluated before norm_factors.tsv exists.
+        # A lambda gets the wildcards; a plain string would not be expanded.
+        scalefactor = (lambda wildcards:
+                       "$(bash src/spikein_scalefactor.sh {} data/spikein/norm_factors.tsv)".format(
+                           wildcards.sample)) if spikein_scale_mode() else ""
     conda:
         "envs/dtools.yml"
     singularity:
         os.path.join(config["SINGULARITY_IMAGE_FOLDER"], "dtools.sif")
     threads: 8
     shell:
-        "bamCoverage -b {input.bam} -o {output} --binSize 10 --smoothLength 50 --normalizeUsing {params.normalization} -p {threads} "
+        "bamCoverage -b {input.bam} -o {output} --binSize 10 --smoothLength 50 "
+        "--normalizeUsing {params.normalization} {params.scalefactor} -p {threads} "
 
 rule merge_bw:
     input:

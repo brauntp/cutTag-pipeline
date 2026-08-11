@@ -126,13 +126,36 @@ def spikein_setting(key, default=None):
     return config.get("SPIKEIN", {}).get(key, default)
 
 
+def spikein_method():
+    """
+    "scale" (default) or "downsample" -- how the spike-in factors are applied.
+
+    scale:      full-depth BAMs are kept; the factor becomes a bamCoverage
+                --scaleFactor and a fixed DESeq2/Diffbind size factor.
+    downsample: the literal protocol step 8 -- subsample each library first.
+    """
+    method = str(spikein_setting("METHOD", "scale")).strip().lower()
+    if method not in ("scale", "downsample"):
+        raise WorkflowError(
+            f"SPIKEIN.METHOD is '{method}'; expected 'scale' or 'downsample'.")
+    return method
+
+
+def use_downsampling():
+    """
+    True only when spike-in mode is on AND the downsampling method is selected.
+    Scale mode leaves the BAMs at full depth.
+    """
+    return use_spikein() and spikein_method() == "downsample"
+
+
 def get_analysis_bam(sample):
     """
     return the BAM that downstream analysis should use for a sample:
-    the spike-in-downsampled BAM if spike-in normalization is on,
-    otherwise the duplicate-marked BAM.
+    the spike-in-downsampled BAM only when SPIKEIN.METHOD is "downsample",
+    otherwise the duplicate-marked BAM at full depth.
     """
-    if use_spikein():
+    if use_downsampling():
         return f"data/downsample/{sample}.ds.bam"
     return f"data/markd/{sample}.sorted.markd.bam"
 
@@ -197,12 +220,38 @@ def get_tracks_normalization():
     """
     bamCoverage --normalizeUsing argument.
 
-    In spike-in mode the BAMs have already been downsampled so that equal
-    coverage means equal amounts of target chromatin; applying CPM on top of
-    that would rescale every track back to the same total signal and discard
-    exactly the differences the spike-in was added to measure.
+    Off in either spike-in mode. CPM rescales every track to the same total
+    signal, which would discard exactly the global differences the spike-in was
+    added to measure -- whether those differences were installed by
+    downsampling or are being applied as a --scaleFactor.
     """
     return "None" if use_spikein() else "CPM"
+
+
+def spikein_scale_mode():
+    """
+    True when the spike-in factor should be applied as a scale factor rather
+    than by downsampling.
+    """
+    return use_spikein() and spikein_method() == "scale"
+
+
+def read_norm_factors(path="data/spikein/norm_factors.tsv"):
+    """
+    {sample: norm_factor} from the factor table.
+
+    NOT usable from a rule's params: -- those are evaluated when the DAG is
+    built, before this table exists. src/spikein_scalefactor.sh reads the table
+    inside the shell command instead, at rule-execution time. This helper is
+    kept for interactive inspection and for the QC plot rule, which runs after
+    the table is produced.
+    """
+    import csv
+    factors = {}
+    with open(path, newline="") as handle:
+        for row in csv.DictReader(handle, delimiter="\t"):
+            factors[row["sample"]] = float(row["norm_factor"])
+    return factors
 
 
 def get_spikein_counts(wildcards):
@@ -216,9 +265,15 @@ def get_deseq2_size_factors():
     """
     Path to the DESeq2 size factor table, or [] when spike-in mode is off.
 
-    In spike-in mode the counts entering DESeq2 are already library-size
-    equalized by downsampling, so deseq2.R fixes all size factors at 1 rather
-    than estimating them; re-estimating would undo the spike-in scaling.
+    Both spike-in modes supply this table; the values differ.
+
+    downsample mode: counts are already depth-equalized, so every sizeFactor is
+        1 -- deseq2.R fixes them rather than estimating, which would undo the
+        spike-in scaling.
+    scale mode: counts are at full depth, so sizeFactor = 1 / norm_factor.
+        DESeq2 divides counts by the size factor, so this multiplies each
+        sample by its spike-in factor -- the same normalization downsampling
+        applies to reads, applied to counts instead.
     """
     return "data/spikein/deseq2_size_factors.tsv" if use_spikein() else []
 

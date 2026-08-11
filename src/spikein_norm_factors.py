@@ -38,7 +38,8 @@ COUNT_COLUMNS = ("spikein_fragments_unique", "spikein_fragments_dedup", "spikein
 OUT_COLS = ["sample", "group", "spikein_fragments_raw", "crossmapped_fragments",
             "spikein_fragments_unique", "spikein_fragments_dedup", "spikein_count",
             "primary_fragments", "spikein_percent", "group_min_spikein",
-            "reference_sample", "norm_factor", "target_fragments"]
+            "reference_sample", "norm_factor", "target_fragments",
+            "group_median_spikein", "scale_factor"]
 
 
 def parse_args():
@@ -143,6 +144,26 @@ def main():
         total = row["spikein_count"] + row["primary_fragments"]
         row["spikein_percent"] = round(100.0 * row["spikein_count"] / total, 4) if total else 0.0
 
+    # Scale factors, for METHOD: scale. Same relative normalization as
+    # norm_factor -- scale_factor / norm_factor is a constant within a group, so
+    # no between-sample comparison changes -- but anchored at the group MEDIAN
+    # rather than the minimum.
+    #
+    # The minimum is the right anchor for downsampling because reads can only be
+    # discarded, never invented, so the shallowest sample sets the ceiling.
+    # Scaling has no such constraint, and anchoring at the minimum would push
+    # every other sample's factor toward zero (0.001 or lower when spike-in
+    # yield varies widely), producing bigwigs whose values are unreadably small.
+    # The median keeps factors near 1.
+    for group in {r["group"] for r in rows}:
+        sub = sorted(r["spikein_count"] for r in rows if r["group"] == group)
+        mid = len(sub) // 2
+        median = sub[mid] if len(sub) % 2 else (sub[mid - 1] + sub[mid]) / 2.0
+        for row in rows:
+            if row["group"] == group:
+                row["group_median_spikein"] = median
+                row["scale_factor"] = median / row["spikein_count"]
+
     rows.sort(key=lambda r: (r["group"], -r["norm_factor"]))
 
     with open(args.output, "w", newline="") as handle:
@@ -150,7 +171,9 @@ def main():
         writer.writerow(OUT_COLS)
         for row in rows:
             writer.writerow([
-                "{:.6f}".format(row[c]) if c in ("norm_factor", "spikein_percent") else row.get(c, "")
+                "{:.6f}".format(row[c])
+                if c in ("norm_factor", "spikein_percent", "scale_factor", "group_median_spikein")
+                else row.get(c, "")
                 for c in OUT_COLS])
 
     # a wide dynamic range means most reads are being discarded; worth flagging

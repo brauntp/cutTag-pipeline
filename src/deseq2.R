@@ -80,7 +80,14 @@ print(head(meta))
 ddsMat <- DESeqDataSetFromMatrix(countData = counts, colData = meta, design = ~condition)
 
 if (use_spikein) {
-    message("spike-in mode: fixing DESeq2 size factors instead of estimating them")
+    # Spike-in mode supplies size factors rather than letting DESeq2 estimate
+    # them, in either method:
+    #   downsample -- counts are already depth-equalized, so every factor is 1
+    #   scale      -- counts are full depth, so factor = 1/norm_factor, which
+    #                 puts each sample on the reference library's scale
+    # Estimating instead would rescale libraries to equal total signal and
+    # discard the global differences the spike-in was added to measure.
+    message("spike-in mode: applying supplied DESeq2 size factors instead of estimating them")
     size_factors_df <- read.delim(size_factor_file, header = TRUE, stringsAsFactors = FALSE)
 
     stopifnot(all(c("sample", "sizeFactor") %in% colnames(size_factors_df)))
